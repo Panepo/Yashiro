@@ -110,7 +110,7 @@ def test_subject_and_sender_rules_override_classification(capsys):
 
     reader.return_value.read_email.assert_called_once_with("3")
     digest, todo_json = capsys.readouterr().out.split("\nTo-do JSON\n")
-    assert "Security | high | 通知：您被攔截的郵件明細" in digest
+    assert "Notification | low | 通知：您被攔截的郵件明細" in digest
     assert "Advertisement | low | Daily news" in digest
     assert json.loads(todo_json)[0]["subject"] == "Project task"
 

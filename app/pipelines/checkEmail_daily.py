@@ -48,7 +48,14 @@ def is_junk_by_rule(email: dict) -> bool:
     subject = str(email.get("subject", ""))
     subject_folded = subject.casefold()
 
-    if any(token in sender for token in IGNORE_SENDERS):
+    if (
+        any(sender.startswith(token) for token in ("noreply", "no-reply", "donotreply"))
+        or "noreply@" in sender
+        or "no-reply@" in sender
+        or "donotreply@" in sender
+    ):
+        return True
+    if sender.startswith(("newsletter@", "marketing@")):
         return True
     if any(token in subject_folded for token in IGNORE_SUBJECTS):
         return True
@@ -136,7 +143,7 @@ def _classify(llm: LLMInference, subject: str) -> Classification:
 
     is_useful = result.get("is_useful")
     if not isinstance(is_useful, bool):
-        is_useful = important
+        is_useful = True
 
     action_required = result.get("action_required")
     if not isinstance(action_required, str) or not action_required.strip():
@@ -189,16 +196,18 @@ def _extract_todos(llm: LLMInference, subject: str, body: str) -> list[Todo]:
 
 
 def generate_daily_digest() -> None:
-    """Print a subject-based digest and to-dos from important email bodies."""
+    """Print a filtered, categorized digest and to-dos from recent Outlook email."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=1)
     reader = OutlookEmailReader()
-    emails = [
-        email for email in reader.list_emails()
-        if cutoff <= email["date"].astimezone(timezone.utc) <= now
-    ]
-    print("Daily digest (past 24 hours)")
+    emails = []
+    for email in reader.list_emails():
+        if cutoff <= email["date"].astimezone(timezone.utc) <= now:
+            if not is_junk_by_rule(email):
+                emails.append(email)
+
     if not emails:
+        print(f"# ☀️ 每日信件晨報 ({now.strftime('%Y-%m-%d')})")
         print("No inbox emails received in the last 24 hours.")
         print("\nTo-do JSON\n[]")
         return
@@ -208,26 +217,50 @@ def generate_daily_digest() -> None:
     for email in emails:
         classification = _classify(llm, email["subject"])
         if "您被攔截的郵件明細" in email["subject"]:
+            classification["category"] = "Notification"
+            classification["priority"] = "low"
             classification["important"] = False
+            classification["action_required"] = "無"
         if "digitimes" in email["sender"].casefold():
             classification["category"] = "Advertisement"
-        classified.append((email, classification))
-    priorities = {"high": 0, "medium": 1, "low": 2}
+        if classification["is_useful"]:
+            classified.append((email, classification))
+
     classified.sort(key=lambda item: (
         item[1]["category"].casefold(),
-        priorities[item[1]["priority"]],
+        PRIORITY_WEIGHT[item[1]["priority"]],
         -item[0]["date"].timestamp(),
     ))
 
-    for email, classification in classified:
-        print(
-            f'{classification["category"]} | {classification["priority"]} | '
-            f'{email["subject"]} | {classification["summary"]}'
-        )
+    print(f"# ☀️ 每日信件晨報 ({now.strftime('%Y-%m-%d')})")
+    print(f"共篩選出 **{len(classified)}** 封重點信件：")
+    if not classified:
+        print("\n過去 24 小時沒有需要特別關注的重要信件。")
+    else:
+        current_category: str | None = None
+        for email, classification in classified:
+            category = classification["category"]
+            if category != current_category:
+                print(f"\n## 📂 {category}")
+                current_category = category
+
+            priority = classification["priority"]
+            print(
+                f'{category} | {priority} | {email["subject"]} | '
+                f'{classification["summary"]}'
+            )
+            print(
+                f'- {PRIORITY_ICON[priority]} **[{priority}] {email["subject"]}** '
+                f'(`{email["sender"]}`)'
+            )
+            print(f'  - **摘要**：{classification["summary"]}')
+            action = classification["action_required"]
+            if action != "無":
+                print(f"  - **待辦**：👉 {action}")
 
     results = []
     for email, classification in classified:
-        if classification["important"]:
+        if classification["important"] and classification["is_useful"]:
             body = _plain_text(reader.read_email(email["entry_id"]))
             results.append({
                 "subject": email["subject"],
