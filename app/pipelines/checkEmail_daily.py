@@ -1,7 +1,4 @@
-"""Print a daily Outlook digest and to-do list.
-
-Run from the project root with: python -m app.pipelines.checkEmail_daily
-"""
+"""Build a daily Outlook digest and to-do list."""
 
 import json
 import re
@@ -28,6 +25,22 @@ class Todo(TypedDict):
     due_date: str | None
 
 
+class DigestEmail(Classification):
+    subject: str
+    sender: str
+
+
+class EmailTodos(TypedDict):
+    subject: str
+    todos: list[Todo]
+
+
+class DailyDigest(TypedDict):
+    date: str
+    emails: list[DigestEmail]
+    todos: list[EmailTodos]
+
+
 IGNORE_SENDERS = ("noreply", "no-reply", "newsletter", "marketing", "donotreply")
 IGNORE_SUBJECTS = (
     "電子報",
@@ -40,7 +53,6 @@ IGNORE_SUBJECTS = (
     "out of office",
 )
 PRIORITY_WEIGHT = {"high": 0, "medium": 1, "low": 2}
-PRIORITY_ICON = {"high": "🔴", "medium": "🟡", "low": "🟢"}
 
 
 def is_junk_by_rule(email: dict) -> bool:
@@ -195,8 +207,8 @@ def _extract_todos(llm: LLMInference, subject: str, body: str) -> list[Todo]:
     return todos
 
 
-def generate_daily_digest() -> None:
-    """Print a filtered, categorized digest and to-dos from recent Outlook email."""
+def generate_daily_digest() -> DailyDigest:
+    """Return a JSON-serializable digest and to-dos from recent Outlook email."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=1)
     reader = OutlookEmailReader()
@@ -206,11 +218,9 @@ def generate_daily_digest() -> None:
             if not is_junk_by_rule(email):
                 emails.append(email)
 
+    digest: DailyDigest = {"date": now.strftime("%Y-%m-%d"), "emails": [], "todos": []}
     if not emails:
-        print(f"# ☀️ 每日信件晨報 ({now.strftime('%Y-%m-%d')})")
-        print("No inbox emails received in the last 24 hours.")
-        print("\nTo-do JSON\n[]")
-        return
+        return digest
 
     llm = LLMInference()
     classified: list[tuple[EmailSummary, Classification]] = []
@@ -232,43 +242,23 @@ def generate_daily_digest() -> None:
         -item[0]["date"].timestamp(),
     ))
 
-    print(f"# ☀️ 每日信件晨報 ({now.strftime('%Y-%m-%d')})")
-    print(f"共篩選出 **{len(classified)}** 封重點信件：")
-    if not classified:
-        print("\n過去 24 小時沒有需要特別關注的重要信件。")
-    else:
-        current_category: str | None = None
-        for email, classification in classified:
-            category = classification["category"]
-            if category != current_category:
-                print(f"\n## 📂 {category}")
-                current_category = category
-
-            priority = classification["priority"]
-            print(
-                f'{category} | {priority} | {email["subject"]} | '
-                f'{classification["summary"]}'
-            )
-            print(
-                f'- {PRIORITY_ICON[priority]} **[{priority}] {email["subject"]}** '
-                f'(`{email["sender"]}`)'
-            )
-            print(f'  - **摘要**：{classification["summary"]}')
-            action = classification["action_required"]
-            if action != "無":
-                print(f"  - **待辦**：👉 {action}")
-
-    results = []
     for email, classification in classified:
+        digest["emails"].append({
+            **classification,
+            "subject": email["subject"],
+            "sender": email["sender"],
+        })
         if classification["important"] and classification["is_useful"]:
             body = _plain_text(reader.read_email(email["entry_id"]))
-            results.append({
+            digest["todos"].append({
                 "subject": email["subject"],
                 "todos": _extract_todos(llm, email["subject"], body),
             })
-    print("\nTo-do JSON")
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+    return digest
 
 
-if __name__ == "__main__":
-    generate_daily_digest()
+class DailyEmailChecker:
+    """Generate daily email digests."""
+
+    def generate(self) -> DailyDigest:
+        return generate_daily_digest()

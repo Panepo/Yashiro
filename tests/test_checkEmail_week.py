@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("win32com.client")
 
-from app.pipelines.checkEmail_week import generate_weekly_report
+from app.pipelines.checkEmail_week import WeeklyEmailChecker, generate_weekly_report
 
 
 def email(subject, date):
@@ -18,7 +18,7 @@ def email(subject, date):
     }
 
 
-def test_report_uses_only_subjects_within_last_seven_days():
+def test_report_uses_only_subjects_within_last_seven_days(capsys):
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
     emails = [
         email("Recent", now - timedelta(hours=2)),
@@ -38,7 +38,10 @@ def test_report_uses_only_subjects_within_last_seven_days():
         reader.return_value.list_emails.return_value = emails
         llm.return_value.generate_response.return_value = "Weekly report"
 
-        assert generate_weekly_report() == "Weekly report"
+        result = WeeklyEmailChecker().generate()
+        assert result == {"email_count": 5, "report": "Weekly report"}
+        assert json.loads(json.dumps(result)) == result
+        assert capsys.readouterr().out == ""
 
     kwargs = llm.return_value.generate_response.call_args.kwargs
     assert json.loads(kwargs["messages"][0]["content"]) == [
@@ -64,7 +67,9 @@ def test_no_recent_emails_does_not_call_llm():
             email("Old", now - timedelta(days=8)),
         ]
 
-        assert generate_weekly_report() == "No inbox emails received in the last 7 days."
+        assert generate_weekly_report() == {
+            "email_count": 0, "report": "No inbox emails received in the last 7 days.",
+        }
         llm.assert_not_called()
 
 

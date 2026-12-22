@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("win32com.client")
 
-from app.pipelines.checkEmail_daily import _plain_text, generate_daily_digest
+from app.pipelines.checkEmail_daily import DailyEmailChecker, _plain_text, generate_daily_digest
 
 
 def email(entry_id, subject, date):
@@ -55,7 +55,7 @@ def test_digest_filters_sorts_and_extracts_todos(capsys):
             '"due_date": "Friday"}]\n```',
         ]
 
-        generate_daily_digest()
+        result = DailyEmailChecker().generate()
 
     calls = llm.return_value.generate_response.call_args_list
     assert [json.loads(call.kwargs["messages"][0]["content"]) for call in calls[:3]] == [
@@ -69,12 +69,17 @@ def test_digest_filters_sorts_and_extracts_todos(capsys):
     assert "private-sender" not in str(calls)
     reader.return_value.read_email.assert_called_once_with("2")
 
-    digest, todo_json = capsys.readouterr().out.split("\nTo-do JSON\n")
-    assert digest.index("Newsletter") < digest.index("Deadline") < digest.index("Meeting")
-    assert json.loads(todo_json) == [{
+    assert capsys.readouterr().out == ""
+    assert [item["subject"] for item in result["emails"]] == [
+        "Newsletter", "Deadline", "Meeting",
+    ]
+    assert result["date"] == "2026-12-21"
+    assert result["emails"][1]["sender"] == "private-sender"
+    assert result["todos"] == [{
         "subject": "Deadline",
         "todos": [{"title": "Send report", "details": "Include figures", "due_date": "Friday"}],
     }]
+    assert json.loads(json.dumps(result, ensure_ascii=False)) == result
 
 
 def test_empty_inbox_does_not_invoke_llm(capsys):
@@ -83,9 +88,11 @@ def test_empty_inbox_does_not_invoke_llm(capsys):
         patch("app.pipelines.checkEmail_daily.LLMInference") as llm,
     ):
         reader.return_value.list_emails.return_value = []
-        generate_daily_digest()
+        result = generate_daily_digest()
     llm.assert_not_called()
-    assert json.loads(capsys.readouterr().out.split("\nTo-do JSON\n")[1]) == []
+    assert result["emails"] == []
+    assert result["todos"] == []
+    assert capsys.readouterr().out == ""
 
 
 def test_subject_and_sender_rules_override_classification(capsys):
@@ -106,13 +113,15 @@ def test_subject_and_sender_rules_override_classification(capsys):
             classification("Work", "high", True, "Project task"),
             '[{"title": "Respond", "details": "", "due_date": null}]',
         ]
-        generate_daily_digest()
+        result = generate_daily_digest()
 
     reader.return_value.read_email.assert_called_once_with("3")
-    digest, todo_json = capsys.readouterr().out.split("\nTo-do JSON\n")
-    assert "Notification | low | 通知：您被攔截的郵件明細" in digest
-    assert "Advertisement | low | Daily news" in digest
-    assert json.loads(todo_json)[0]["subject"] == "Project task"
+    by_subject = {item["subject"]: item for item in result["emails"]}
+    assert by_subject["通知：您被攔截的郵件明細"]["category"] == "Notification"
+    assert by_subject["通知：您被攔截的郵件明細"]["priority"] == "low"
+    assert by_subject["Daily news"]["category"] == "Advertisement"
+    assert result["todos"][0]["subject"] == "Project task"
+    assert capsys.readouterr().out == ""
 
 
 def test_advertisement_rule_does_not_override_importance(capsys):
@@ -127,9 +136,11 @@ def test_advertisement_rule_does_not_override_importance(capsys):
         llm.return_value.generate_response.side_effect = [
             classification("Work", "high", True, "Action needed"), "[]",
         ]
-        generate_daily_digest()
+        result = generate_daily_digest()
     reader.return_value.read_email.assert_called_once_with("1")
-    assert "Advertisement | high | Action needed" in capsys.readouterr().out
+    assert result["emails"][0]["category"] == "Advertisement"
+    assert result["emails"][0]["priority"] == "high"
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("response", [
@@ -166,7 +177,25 @@ def test_invalid_todo_is_not_printed_as_success(capsys):
         ]
         with pytest.raises(ValueError, match="invalid to-do item"):
             generate_daily_digest()
-        assert "To-do JSON" not in capsys.readouterr().out
+        assert capsys.readouterr().out == ""
+
+
+def test_unhelpful_emails_produce_empty_digest(capsys):
+    with (
+        patch("app.pipelines.checkEmail_daily.OutlookEmailReader") as reader,
+        patch("app.pipelines.checkEmail_daily.LLMInference") as llm,
+    ):
+        reader.return_value.list_emails.return_value = [
+            email("1", "Routine", datetime.now(timezone.utc) - timedelta(seconds=1)),
+        ]
+        llm.return_value.generate_response.return_value = json.dumps({
+            "category": "Routine", "priority": "low", "important": False,
+            "summary": "Routine", "is_useful": False, "action_required": "無",
+        })
+        result = DailyEmailChecker().generate()
+    assert result["emails"] == []
+    assert result["todos"] == []
+    assert capsys.readouterr().out == ""
 
 
 def test_plain_text_is_not_modified():
