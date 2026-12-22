@@ -22,6 +22,7 @@ def test_report_uses_only_subjects_within_last_seven_days():
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
     emails = [
         email("Recent", now - timedelta(hours=2)),
+        email("通知：您被攔截的郵件明細", now - timedelta(hours=3)),
         email("Boundary", now - timedelta(days=7)),
         email("Old", now - timedelta(days=7, microseconds=1)),
         email("Future", now + timedelta(microseconds=1)),
@@ -41,7 +42,11 @@ def test_report_uses_only_subjects_within_last_seven_days():
 
     kwargs = llm.return_value.generate_response.call_args.kwargs
     assert json.loads(kwargs["messages"][0]["content"]) == [
-        "Recent", "Boundary", "Other timezone", "Local naive",
+        "Recent",
+        {"subject": "通知：您被攔截的郵件明細", "category": "Notification", "priority": "low"},
+        "Boundary",
+        "Other timezone",
+        "Local naive",
     ]
     assert "private-id" not in str(kwargs)
     assert "private-sender" not in str(kwargs)
