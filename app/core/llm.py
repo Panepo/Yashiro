@@ -83,6 +83,10 @@ class LLMInference:
 
         return response.content
 
+    def bind_tools(self, tools: list[dict]):
+        """Bind OpenAI-compatible tool schemas to the configured chat model."""
+        return self.llm.bind_tools(tools)
+
     def create_prompt_template(self, template: str) -> ChatPromptTemplate:
         """
         Create a chat prompt template.

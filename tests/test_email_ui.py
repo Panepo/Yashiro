@@ -25,72 +25,72 @@ def app(root):
         child.destroy()
 
 
-def run_report(app, button):
-    button.invoke()
-    assert app.running
-    assert str(app.daily_button["state"]) == "disabled"
-    assert str(app.weekly_button["state"]) == "disabled"
-    deadline = time.monotonic() + 5
-    while app.running and time.monotonic() < deadline:
-        app.root.update()
-        time.sleep(0.01)
-    assert not app.running
-    assert str(app.daily_button["state"]) == "normal"
-    assert str(app.weekly_button["state"]) == "normal"
+def run_chat(app, prompt, result):
+    def fake_run(prompt, history, results, cancel_event):
+        results.put(("answer", result))
+
+    with patch("app.email_ui._run_agent", side_effect=fake_run):
+        app.send(prompt)
+        deadline = time.monotonic() + 5
+        while app.running and time.monotonic() < deadline:
+            app.root.update()
+            time.sleep(0.01)
     return app.output.get("1.0", "end")
 
 
-def test_daily_button_displays_formatted_emails_and_tasks(app):
-    report = {
-        "date": "2026-12-22",
-        "emails": [{
-            "subject": "Project update", "sender": "Alice",
-            "category": "Work", "priority": "high", "important": True,
-            "is_useful": True, "summary": "A project update.",
-            "action_required": "Reply to Alice",
+def test_chat_displays_answer_and_sources(app):
+    output = run_chat(app, "Find release email", {
+        "answer": "Alice sent one release update.",
+        "sources": [{
+            "subject": "Release update",
+            "sender": "Alice",
+            "received_time": "2026-12-22T10:00:00+00:00",
+            "message_id": "entry-id",
+            "store_id": "store-id",
+            "truncated": False,
         }],
-        "todos": [{
-            "subject": "Project update",
-            "todos": [{"title": "Send reply", "details": "Confirm timing", "due_date": "Friday"}],
-        }],
-    }
-    with patch("app.email_ui.DailyEmailChecker.generate", return_value=report) as generate:
-        output = run_report(app, app.daily_button)
-    generate.assert_called_once_with()
-    for text in ("Daily digest", "1 useful email", "1 task", "Project update", "Alice", "HIGH priority",
-                 "A project update.", "Reply to Alice", "Send reply", "Confirm timing", "Due: Friday"):
-        assert text in output
-    assert '"emails"' not in output
-    assert app.status.get() == "Daily digest ready"
+        "truncated": False,
+        "error": None,
+    })
+    assert "You: Find release email" in output
+    assert "Alice sent one release update." in output
+    assert "Release update" in output
+    assert "message_id=entry-id" in output
+    assert app.status.get() == "Complete"
 
 
-def test_weekly_button_and_empty_daily_results(app):
-    with patch("app.email_ui.WeeklyEmailChecker.generate", return_value={
-        "email_count": 2, "report": "Projects and planning."
-    }) as generate:
-        output = run_report(app, app.weekly_button)
-    generate.assert_called_once_with()
-    assert "Weekly report" in output
-    assert "2 emails" in output
-    assert "Projects and planning." in output
+def test_assistant_answer_renders_markdown(app):
+    output = run_chat(app, "Summarize", {
+        "answer": "# Summary\nA **bold** and *clear* result with `code`.\n- First item",
+        "sources": [],
+        "truncated": False,
+        "error": None,
+    })
+    heading_index = app.output.search("Summary", "1.0")
+    bold_index = app.output.search("bold", "1.0")
+    code_index = app.output.search("code", "1.0")
+    assert "##" not in output
+    assert "**bold**" not in output
+    assert "• First item" in output
+    assert "md_heading1" in app.output.tag_names(heading_index)
+    assert "md_bold" in app.output.tag_names(bold_index)
+    assert "md_code" in app.output.tag_names(code_index)
+    assert "12" in app.output.tag_cget("assistant", "font")
 
-    with patch("app.email_ui.DailyEmailChecker.generate", return_value={
-        "date": "2026-12-22", "emails": [], "todos": []
-    }):
-        output = run_report(app, app.daily_button)
-    assert "No useful emails" in output
-    assert "No action items found." in output
-    assert "Projects and planning." not in output
+
+def test_chat_failure_is_visible_and_retryable(app):
+    output = run_chat(app, "Search inbox", {
+        "answer": "Outlook is unavailable.",
+        "sources": [],
+        "truncated": False,
+        "error": "unexpected",
+    })
+    assert "Outlook is unavailable." in output
+    assert app.status.get() == "Failed"
+    assert str(app.send_button["state"]) == "normal"
 
 
-def test_failure_is_visible_and_can_be_retried(app):
-    with patch("app.email_ui.WeeklyEmailChecker.generate", side_effect=RuntimeError("Outlook unavailable")):
-        output = run_report(app, app.weekly_button)
-    assert "RuntimeError: Outlook unavailable" in output
-    assert app.status.get() == "Report failed"
-    with patch("app.email_ui.WeeklyEmailChecker.generate", return_value={
-        "email_count": 0, "report": "No inbox emails received in the last 7 days."
-    }):
-        output = run_report(app, app.weekly_button)
-    assert "No inbox emails" in output
-    assert app.status.get() == "Weekly report ready"
+def test_report_shortcuts_send_chat_prompts(app):
+    app.daily_button.invoke()
+    assert app.running
+    assert app._last_prompt == "Summarize last week's email."

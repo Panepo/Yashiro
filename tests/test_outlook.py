@@ -1,6 +1,6 @@
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -107,22 +107,79 @@ def test_read_email_rejects_non_mail_and_propagates_errors(outlook):
         reader.read_email("missing-id")
 
 
-def test_move_to_trash_moves_mail_to_deleted_items(outlook):
+def test_list_folders_is_bounded_to_requested_hierarchy(outlook):
+    reader, _, inbox = outlook
+    inbox.Name = "Inbox"
+    inbox.EntryID = "inbox-entry"
+    child = Mock(Name="Projects", EntryID="projects-entry", StoreID="store-id")
+    child.Folders = []
+    inbox.Folders = [child]
+
+    folders = reader.list_folders()
+
+    assert [folder["name"] for folder in folders] == ["Inbox", "Projects"]
+    assert folders[1]["entry_id"] == "projects-entry"
+
+
+def test_search_emails_applies_filters_and_pagination(outlook):
+    reader, _, inbox = outlook
+    inbox.StoreID = "store-id"
+    first = SimpleNamespace(
+        Class=43,
+        EntryID="one",
+        SenderName="Alice",
+        SenderEmailAddress="alice@example.com",
+        Subject="Release",
+        ReceivedTime=datetime(2026, 12, 22, 10, 0),
+        Unread=True,
+        Recipients=None,
+        Attachments=None,
+    )
+    second = SimpleNamespace(
+        Class=43,
+        EntryID="two",
+        SenderName="Bob",
+        Subject="Planning",
+        ReceivedTime=datetime(2026, 12, 21, 10, 0),
+        Unread=False,
+        Recipients=None,
+        Attachments=None,
+    )
+    items = inbox.Items
+    items.GetFirst.return_value = first
+    items.GetNext.side_effect = [second, None]
+
+    result = reader.search_emails(sender="Alice", page_size=1)
+
+    assert [message["message_id"] for message in result["messages"]] == ["one"]
+    assert result["messages"][0]["sender_email"] == "alice@example.com"
+    assert result["truncated"] is True
+    assert result["next_cursor"] == "1"
+
+
+def test_get_email_returns_plain_body_and_attachment_metadata(outlook):
     reader, namespace, _ = outlook
-    message = Mock(Class=43)
-    namespace.GetItemFromID.return_value = message
-    trash = namespace.GetDefaultFolder.return_value
+    recipient_collection = Mock()
+    recipient_collection.GetFirst.return_value = SimpleNamespace(Name="Alice")
+    recipient_collection.GetNext.return_value = None
+    attachment_collection = Mock(Count=1)
+    attachment_collection.Item.return_value = SimpleNamespace(FileName="brief.txt", Size=12)
+    namespace.GetItemFromID.return_value = SimpleNamespace(
+        Class=43,
+        SenderName="Alice",
+        SenderEmailAddress="alice@example.com",
+        Recipients=recipient_collection,
+        Subject="Release",
+        ReceivedTime=datetime(2026, 12, 22, 10, 0),
+        Attachments=attachment_collection,
+        Body="A release update",
+    )
 
-    reader.move_to_trash("entry-id")
+    result = reader.get_email("entry-id", "store-id", body_limit=100)
 
-    namespace.GetItemFromID.assert_called_once_with("entry-id", "store-id")
-    assert call(3) in namespace.GetDefaultFolder.call_args_list
-    message.Move.assert_called_once_with(trash)
+    assert result["recipients"] == ["Alice"]
+    assert result["sender_email"] == "alice@example.com"
+    assert result["attachments"] == [{"name": "brief.txt", "size": 12}]
+    assert result["plain_text_body"] == "A release update"
 
 
-def test_move_to_trash_rejects_non_mail(outlook):
-    reader, namespace, _ = outlook
-    namespace.GetItemFromID.return_value = SimpleNamespace(Class=26)
-
-    with pytest.raises(ValueError, match="not an email"):
-        reader.move_to_trash("non-mail-id")
