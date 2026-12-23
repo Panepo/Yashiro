@@ -55,11 +55,22 @@ IGNORE_SUBJECTS = (
 PRIORITY_WEIGHT = {"high": 0, "medium": 1, "low": 2}
 
 
+def is_important_security_subject(subject: str) -> bool:
+    subject_folded = subject.casefold()
+    return (
+        "getac smartupdate" in subject_folded
+        or "getac utility" in subject_folded
+        or "gtckmdfbs.sys" in subject_folded
+    )
+
+
 def is_junk_by_rule(email: dict) -> bool:
     sender = str(email.get("sender", "")).casefold()
     subject = str(email.get("subject", ""))
     subject_folded = subject.casefold()
 
+    if is_important_security_subject(subject):
+        return False
     if (
         any(sender.startswith(token) for token in ("noreply", "no-reply", "donotreply"))
         or "noreply@" in sender
@@ -215,6 +226,9 @@ def generate_daily_digest() -> DailyDigest:
     emails = []
     for email in reader.list_emails():
         if cutoff <= email["date"].astimezone(timezone.utc) <= now:
+            if "您被攔截的郵件明細" in email["subject"]:
+                reader.move_to_trash(email["entry_id"])
+                continue
             if not is_junk_by_rule(email):
                 emails.append(email)
 
@@ -226,11 +240,11 @@ def generate_daily_digest() -> DailyDigest:
     classified: list[tuple[EmailSummary, Classification]] = []
     for email in emails:
         classification = _classify(llm, email["subject"])
-        if "您被攔截的郵件明細" in email["subject"]:
-            classification["category"] = "Notification"
-            classification["priority"] = "low"
-            classification["important"] = False
-            classification["action_required"] = "無"
+        if is_important_security_subject(email["subject"]):
+            classification["category"] = "Security"
+            classification["priority"] = "high"
+            classification["important"] = True
+            classification["is_useful"] = True
         if "digitimes" in email["sender"].casefold():
             classification["category"] = "Advertisement"
         if classification["is_useful"]:
@@ -248,7 +262,11 @@ def generate_daily_digest() -> DailyDigest:
             "subject": email["subject"],
             "sender": email["sender"],
         })
-        if classification["important"] and classification["is_useful"]:
+        if (
+            classification["important"]
+            and classification["is_useful"]
+            and not is_important_security_subject(email["subject"])
+        ):
             body = _plain_text(reader.read_email(email["entry_id"]))
             digest["todos"].append({
                 "subject": email["subject"],

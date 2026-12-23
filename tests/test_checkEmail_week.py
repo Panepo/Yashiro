@@ -39,18 +39,18 @@ def test_report_uses_only_subjects_within_last_seven_days(capsys):
         llm.return_value.generate_response.return_value = "Weekly report"
 
         result = WeeklyEmailChecker().generate()
-        assert result == {"email_count": 5, "report": "Weekly report"}
+        assert result == {"email_count": 4, "report": "Weekly report"}
         assert json.loads(json.dumps(result)) == result
         assert capsys.readouterr().out == ""
 
     kwargs = llm.return_value.generate_response.call_args.kwargs
     assert json.loads(kwargs["messages"][0]["content"]) == [
         "Recent",
-        {"subject": "通知：您被攔截的郵件明細", "category": "Notification", "priority": "low"},
         "Boundary",
         "Other timezone",
         "Local naive",
     ]
+    reader.return_value.move_to_trash.assert_called_once_with("private-id")
     assert "private-id" not in str(kwargs)
     assert "private-sender" not in str(kwargs)
 

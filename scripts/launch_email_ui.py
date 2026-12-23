@@ -4,6 +4,9 @@ import os
 import sys
 from pathlib import Path
 
+if __package__ in (None, "") and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 
 def main() -> None:
     if getattr(sys, "frozen", False):

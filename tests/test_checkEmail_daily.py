@@ -108,7 +108,6 @@ def test_subject_and_sender_rules_override_classification(capsys):
         reader.return_value.list_emails.return_value = [blocked, advertisement, ordinary]
         reader.return_value.read_email.return_value = "Please respond."
         llm.return_value.generate_response.side_effect = [
-            classification("Security", "high", True, "Blocked email report"),
             classification("News", "low", False, "News update"),
             classification("Work", "high", True, "Project task"),
             '[{"title": "Respond", "details": "", "due_date": null}]',
@@ -116,9 +115,9 @@ def test_subject_and_sender_rules_override_classification(capsys):
         result = generate_daily_digest()
 
     reader.return_value.read_email.assert_called_once_with("3")
+    reader.return_value.move_to_trash.assert_called_once_with("1")
+    assert "通知：您被攔截的郵件明細" not in [item["subject"] for item in result["emails"]]
     by_subject = {item["subject"]: item for item in result["emails"]}
-    assert by_subject["通知：您被攔截的郵件明細"]["category"] == "Notification"
-    assert by_subject["通知：您被攔截的郵件明細"]["priority"] == "low"
     assert by_subject["Daily news"]["category"] == "Advertisement"
     assert result["todos"][0]["subject"] == "Project task"
     assert capsys.readouterr().out == ""
@@ -140,6 +139,36 @@ def test_advertisement_rule_does_not_override_importance(capsys):
     reader.return_value.read_email.assert_called_once_with("1")
     assert result["emails"][0]["category"] == "Advertisement"
     assert result["emails"][0]["priority"] == "high"
+    assert capsys.readouterr().out == ""
+
+
+def test_getac_security_advisory_is_kept_and_marked_important(capsys):
+    now = datetime.now(timezone.utc) - timedelta(seconds=1)
+    advisory = email(
+        "1",
+        "FW: [External] Getac SmartUpdate, Getac Utility and GtcKmdfBs.sys: "
+        "a standard user can run programs as SYSTEM and use the BIOS driver",
+        now,
+    )
+    advisory["sender"] = "noreply@example.com"
+    with (
+        patch("app.pipelines.checkEmail_daily.OutlookEmailReader") as reader,
+        patch("app.pipelines.checkEmail_daily.LLMInference") as llm,
+    ):
+        reader.return_value.list_emails.return_value = [advisory]
+        reader.return_value.read_email.return_value = "Review the security advisory."
+        llm.return_value.generate_response.side_effect = [
+            classification("Routine", "low", False, "Security update"),
+        ]
+
+        result = generate_daily_digest()
+
+    reader.return_value.read_email.assert_not_called()
+    assert result["emails"][0]["category"] == "Security"
+    assert result["emails"][0]["priority"] == "high"
+    assert result["emails"][0]["important"] is True
+    assert result["emails"][0]["is_useful"] is True
+    assert result["todos"] == []
     assert capsys.readouterr().out == ""
 
 
