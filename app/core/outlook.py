@@ -63,6 +63,18 @@ def _plain_datetime(value) -> datetime:
     raise ValueError("Invalid Outlook date")
 
 
+def _recipient_names(message) -> list[str]:
+    collection = getattr(message, "Recipients", None)
+    if collection is None:
+        return []
+    names = []
+    for index in range(1, collection.Count + 1):
+        name = str(getattr(collection.Item(index), "Name", "") or "")
+        if name:
+            names.append(name)
+    return names
+
+
 class OutlookEmailReader:
     """Access the default Outlook Inbox on the thread that created this object.
 
@@ -149,7 +161,10 @@ class OutlookEmailReader:
         page_size: int = 25,
         cursor: str | int | None = None,
     ) -> dict:
-        """Search a folder with bounded pagination and metadata-only results."""
+        """Search a folder with bounded pagination and metadata-only results.
+
+        If no folder is specified, search all emails in the Inbox and its subfolders.
+        """
         if not isinstance(page_size, int) or isinstance(page_size, bool) or not 1 <= page_size <= 100:
             raise ValueError("page_size must be an integer between 1 and 100")
         start = _plain_datetime(date_start) if date_start else None
@@ -161,69 +176,65 @@ class OutlookEmailReader:
         except (TypeError, ValueError) as exc:
             raise ValueError("Invalid continuation cursor") from exc
 
-        target = self._resolve_folder(folder) if folder else self._inbox
-        items = target.Items
-        items.Sort("[ReceivedTime]", True)
+        # If folder is specified, search only that folder; otherwise search all folders
+        search_folders = [self._resolve_folder(folder)] if folder else list(self._folders(self._inbox))
+
         messages: list[EmailMetadata] = []
-        message = items.GetFirst()
         scanned = 0
-        while message is not None:
-            if getattr(message, "Class", None) == 43:
-                received = getattr(message, "ReceivedTime", None)
-                if not isinstance(received, datetime):
-                    message = items.GetNext()
-                    continue
-                received_utc = _as_utc(received)
-                sender_name = str(getattr(message, "SenderName", "") or "")
-                subject_name = str(getattr(message, "Subject", "") or "")
-                matches = (not start or received_utc >= start) and (not end or received_utc <= end)
-                matches = matches and (not sender or sender.casefold() in sender_name.casefold())
-                matches = matches and (not subject or subject.casefold() in subject_name.casefold())
-                if unread is not None:
-                    matches = matches and bool(getattr(message, "Unread", False)) == unread
-                if matches:
-                    if scanned >= offset:
-                        recipients: list[str] = []
-                        recipient_collection = getattr(message, "Recipients", None)
-                        if recipient_collection is not None:
+
+        for target in search_folders:
+            items = target.Items
+            items.Sort("[ReceivedTime]", True)
+            message = items.GetFirst()
+
+            while message is not None:
+                if getattr(message, "Class", None) == 43:
+                    received = getattr(message, "ReceivedTime", None)
+                    if not isinstance(received, datetime):
+                        message = items.GetNext()
+                        continue
+                    received_utc = _as_utc(received)
+                    sender_name = str(getattr(message, "SenderName", "") or "")
+                    subject_name = str(getattr(message, "Subject", "") or "")
+                    matches = (not start or received_utc >= start) and (not end or received_utc <= end)
+                    matches = matches and (not sender or sender.casefold() in sender_name.casefold())
+                    matches = matches and (not subject or subject.casefold() in subject_name.casefold())
+                    if unread is not None:
+                        matches = matches and bool(getattr(message, "Unread", False)) == unread
+                    if matches:
+                        if scanned >= offset:
+                            recipients = _recipient_names(message)
+                            attachments = getattr(message, "Attachments", None)
+                            attachment_count = 0
                             try:
-                                recipient = recipient_collection.GetFirst()
-                                while recipient is not None:
-                                    name = str(getattr(recipient, "Name", "") or "")
-                                    if name:
-                                        recipients.append(name)
-                                    recipient = recipient_collection.GetNext()
+                                attachment_count = len(attachments)
                             except Exception:
-                                recipients = []
-                        attachments = getattr(message, "Attachments", None)
-                        attachment_count = 0
-                        try:
-                            attachment_count = len(attachments)
-                        except Exception:
-                            pass
-                        messages.append({
-                            "message_id": str(getattr(message, "EntryID", "") or ""),
-                            "store_id": str(getattr(target, "StoreID", "") or getattr(self._inbox, "StoreID", "") or ""),
-                            "sender": sender_name,
-                            "sender_email": str(getattr(message, "SenderEmailAddress", "") or ""),
-                            "recipients": recipients,
-                            "subject": subject_name,
-                            "received_time": received_utc,
-                            "unread": bool(getattr(message, "Unread", False)),
-                            "attachment_count": attachment_count,
-                        })
-                        scanned += 1
-                        if len(messages) >= page_size:
-                            break
-                    else:
-                        scanned += 1
-            message = items.GetNext()
+                                pass
+                            messages.append({
+                                "message_id": str(getattr(message, "EntryID", "") or ""),
+                                "store_id": str(getattr(target, "StoreID", "") or getattr(self._inbox, "StoreID", "") or ""),
+                                "sender": sender_name,
+                                "sender_email": str(getattr(message, "SenderEmailAddress", "") or ""),
+                                "recipients": recipients,
+                                "subject": subject_name,
+                                "received_time": received_utc,
+                                "unread": bool(getattr(message, "Unread", False)),
+                                "attachment_count": attachment_count,
+                            })
+                            scanned += 1
+                            if len(messages) >= page_size:
+                                break
+                        else:
+                            scanned += 1
+                message = items.GetNext()
+
+            if len(messages) >= page_size:
+                break
 
         next_cursor: str | None = None
         truncated = False
-        if len(messages) >= page_size and message is not None:
-            following = items.GetNext()
-            truncated = following is not None
+        if len(messages) >= page_size:
+            truncated = True
         if truncated:
             next_cursor = str(scanned)
         return {
@@ -232,7 +243,7 @@ class OutlookEmailReader:
             "truncated": truncated,
         }
 
-    def get_email(self, message_id: str, store_id: str | None = None, body_limit: int = 12000) -> EmailDetails:
+    def get_email(self, message_id: str, store_id: str | None = None, body_limit: int = 128000) -> EmailDetails:
         """Return one plain-text email and attachment metadata; never return HTML."""
         if not isinstance(message_id, str) or not message_id.strip():
             raise ValueError("message_id is required")
@@ -243,15 +254,7 @@ class OutlookEmailReader:
         if message.Class != 43:
             raise ValueError(f"Outlook item is not an email: {message_id}")
 
-        recipients: list[str] = []
-        recipient_collection = getattr(message, "Recipients", None)
-        if recipient_collection is not None:
-            recipient = recipient_collection.GetFirst()
-            while recipient is not None:
-                name = str(getattr(recipient, "Name", "") or "")
-                if name:
-                    recipients.append(name)
-                recipient = recipient_collection.GetNext()
+        recipients = _recipient_names(message)
 
         attachments: list[dict] = []
         attachment_collection = getattr(message, "Attachments", None)

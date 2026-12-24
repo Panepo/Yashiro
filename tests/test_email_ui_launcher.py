@@ -24,7 +24,7 @@ def test_launcher_uses_executable_directory_only_when_frozen(tmp_path, monkeypat
     fake_ui = types.ModuleType("app.email_ui")
     fake_ui.main = launch
     monkeypatch.setitem(sys.modules, "app.email_ui", fake_ui)
-    script = Path(__file__).resolve().parent.parent / "scripts" / "launch_email_ui.py"
+    script = Path(__file__).resolve().parent.parent / "scripts" / "run_packaged_app.py"
     runpy.run_path(str(script), run_name="__main__")
 
     launch.assert_called_once_with()
@@ -32,7 +32,7 @@ def test_launcher_uses_executable_directory_only_when_frozen(tmp_path, monkeypat
 
 
 def test_launcher_resolves_app_when_run_as_script_from_another_directory(tmp_path):
-    script = Path(__file__).resolve().parent.parent / "scripts" / "launch_email_ui.py"
+    script = Path(__file__).resolve().parent.parent / "scripts" / "run_packaged_app.py"
     code = """
 import builtins
 import importlib

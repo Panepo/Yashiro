@@ -93,6 +93,50 @@ def test_agent_reports_preprocessing_even_when_model_omits_it():
     assert "1 requested message" in result["answer"]
 
 
+def test_agent_retries_once_when_final_response_is_empty():
+    responses = [
+        SimpleNamespace(content="", tool_calls=[{
+            "id": "search",
+            "name": "search_emails",
+            "args": {},
+        }]),
+        SimpleNamespace(content="  ", tool_calls=[]),
+        SimpleNamespace(content="No matching emails were found.", tool_calls=[]),
+    ]
+    bound = FakeBoundModel(responses)
+    tools = SimpleNamespace(
+        search_emails=lambda args: {
+            "messages": [],
+            "filtered_count": 4,
+            "next_cursor": None,
+            "truncated": False,
+        },
+    )
+
+    result = OutlookAgent(llm=FakeLLM(bound), outlook_tools=tools).run(
+        "Generate todos from today's emails."
+    )
+
+    assert result["answer"].startswith("No matching emails were found.")
+    assert "4 search results" in result["answer"]
+    assert len(bound.messages) == 3
+    assert "previous response was empty" in bound.messages[-1][-1].content
+
+
+def test_agent_reports_error_when_retry_is_also_empty():
+    responses = [
+        SimpleNamespace(content="", tool_calls=[]),
+        SimpleNamespace(content=" \n", tool_calls=[]),
+    ]
+    result = OutlookAgent(
+        llm=FakeLLM(FakeBoundModel(responses)),
+        outlook_tools=SimpleNamespace(),
+    ).run("Summarize inbox")
+
+    assert result["error"] == "empty_response"
+    assert "empty response after a retry" in result["answer"]
+
+
 def test_current_datetime_tool_returns_local_time_and_refreshes_context():
     local_now = datetime(2026, 12, 23, 13, 42, tzinfo=timezone(timedelta(hours=8)))
     responses = [

@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Force -Path $BuildDir, $DistDir | Out-Null
     --specpath $BuildDir `
     --workpath $BuildDir `
     --distpath $DistDir `
-    (Join-Path $PSScriptRoot "launch_email_ui.py")
+    (Join-Path $PSScriptRoot "run_packaged_app.py")
 
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed with exit code $LASTEXITCODE."

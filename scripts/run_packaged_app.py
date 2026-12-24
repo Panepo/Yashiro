@@ -1,4 +1,4 @@
-"""PyInstaller entry point for the email report interface."""
+"""Entry point for the packaged Outlook interface."""
 
 import os
 import sys

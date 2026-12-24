@@ -40,7 +40,7 @@ environment, then run the packaging script:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-build.txt
-.\scripts\build_email_ui.ps1
+.\scripts\package_app.ps1
 ```
 
 The script creates `dist\OutlookEmailReports.exe` and replaces any previous

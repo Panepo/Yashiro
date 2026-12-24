@@ -258,18 +258,16 @@ class EmailReportsApp:
                 subject = source.get("subject", "(no subject)")
                 sender = source.get("sender", "(unknown sender)")
                 received = source.get("received_time", "")
-                message_id = source.get("message_id", "")
-                store_id = source.get("store_id", "")
                 truncation = " (body truncated)" if source.get("truncated") else ""
                 self._append(
                     "source",
-                    f"{subject} — {sender} — {received} — message_id={message_id}, store_id={store_id}{truncation}",
+                    f"{subject} — {sender} — {received}{truncation}",
                 )
         if result.get("truncated"):
             self._append("progress", "Warning: the result may be incomplete.")
 
         prompt = self.output_user_prompt
-        if answer and not answer.startswith("Configured model"):
+        if not error and answer and not answer.startswith("Configured model"):
             self.history.append({"type": "human", "content": prompt})
             self.history.append({"type": "ai", "content": answer})
 

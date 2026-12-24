@@ -55,7 +55,8 @@ def test_chat_displays_answer_and_sources(app):
     assert "You: Find release email" in output
     assert "Alice sent one release update." in output
     assert "Release update" in output
-    assert "message_id=entry-id" in output
+    assert "entry-id" not in output
+    assert "store-id" not in output
     assert app.status.get() == "Complete"
 
 
@@ -88,6 +89,7 @@ def test_chat_failure_is_visible_and_retryable(app):
     assert "Outlook is unavailable." in output
     assert app.status.get() == "Failed"
     assert str(app.send_button["state"]) == "normal"
+    assert app.history == []
 
 
 def test_report_shortcuts_send_chat_prompts(app):

@@ -132,7 +132,10 @@ def test_search_emails_applies_filters_and_pagination(outlook):
         Subject="Release",
         ReceivedTime=datetime(2026, 12, 22, 10, 0),
         Unread=True,
-        Recipients=None,
+        Recipients=SimpleNamespace(
+            Count=2,
+            Item=lambda index: [SimpleNamespace(Name="Alice"), SimpleNamespace(Name="Bob")][index - 1],
+        ),
         Attachments=None,
     )
     second = SimpleNamespace(
@@ -153,15 +156,17 @@ def test_search_emails_applies_filters_and_pagination(outlook):
 
     assert [message["message_id"] for message in result["messages"]] == ["one"]
     assert result["messages"][0]["sender_email"] == "alice@example.com"
+    assert result["messages"][0]["recipients"] == ["Alice", "Bob"]
     assert result["truncated"] is True
     assert result["next_cursor"] == "1"
 
 
 def test_get_email_returns_plain_body_and_attachment_metadata(outlook):
     reader, namespace, _ = outlook
-    recipient_collection = Mock()
-    recipient_collection.GetFirst.return_value = SimpleNamespace(Name="Alice")
-    recipient_collection.GetNext.return_value = None
+    recipient_collection = SimpleNamespace(
+        Count=2,
+        Item=lambda index: [SimpleNamespace(Name="Alice"), SimpleNamespace(Name="Bob")][index - 1],
+    )
     attachment_collection = Mock(Count=1)
     attachment_collection.Item.return_value = SimpleNamespace(FileName="brief.txt", Size=12)
     namespace.GetItemFromID.return_value = SimpleNamespace(
@@ -177,7 +182,7 @@ def test_get_email_returns_plain_body_and_attachment_metadata(outlook):
 
     result = reader.get_email("entry-id", "store-id", body_limit=100)
 
-    assert result["recipients"] == ["Alice"]
+    assert result["recipients"] == ["Alice", "Bob"]
     assert result["sender_email"] == "alice@example.com"
     assert result["attachments"] == [{"name": "brief.txt", "size": 12}]
     assert result["plain_text_body"] == "A release update"
