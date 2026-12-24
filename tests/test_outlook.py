@@ -13,8 +13,11 @@ from app.core.outlook import OutlookEmailReader
 def outlook():
     namespace = Mock()
     inbox = namespace.GetDefaultFolder.return_value
+    inbox.Name = "Inbox"
+    inbox.EntryID = "inbox-entry"
     inbox.StoreID = "store-id"
     inbox.Folders = []
+    namespace.Stores = [SimpleNamespace(GetRootFolder=lambda: inbox)]
     with patch("app.core.outlook.win32com.client.Dispatch") as dispatch:
         dispatch.return_value.GetNamespace.return_value = namespace
         reader = OutlookEmailReader()
@@ -119,6 +122,51 @@ def test_list_folders_is_bounded_to_requested_hierarchy(outlook):
 
     assert [folder["name"] for folder in folders] == ["Inbox", "Projects"]
     assert folders[1]["entry_id"] == "projects-entry"
+
+
+def test_list_and_search_folders_in_attached_local_store(outlook):
+    reader, namespace, inbox = outlook
+    project = Mock(Name="Project_GetacVoice", EntryID="project-id", StoreID="local-store")
+    project.Folders = []
+    local_root = Mock(Name="local", EntryID="local-root", StoreID="local-store")
+    local_root.Folders = [project]
+    namespace.Stores.append(SimpleNamespace(GetRootFolder=lambda: local_root))
+    project.Items.GetFirst.return_value = SimpleNamespace(
+        Class=43, EntryID="local-message", SenderName="Alice",
+        Subject="Project update", ReceivedTime=datetime(2026, 12, 22),
+        Recipients=None, Attachments=None,
+    )
+    project.Items.GetNext.return_value = None
+
+    folders = reader.list_folders()
+    assert [folder["path"] for folder in folders] == [
+        "Inbox", "local", "local\\Project_GetacVoice",
+    ]
+    assert reader.list_folders("local")[1]["path"] == "local\\Project_GetacVoice"
+    result = reader.search_emails(folder="local\\Project_GetacVoice")
+    assert result["messages"][0]["message_id"] == "local-message"
+    assert result["messages"][0]["store_id"] == "local-store"
+    inbox.Items.GetFirst.assert_not_called()
+
+    namespace.GetItemFromID.return_value = SimpleNamespace(
+        Class=43, Body="Project message body", ReceivedTime=datetime(2026, 12, 22),
+        Recipients=None, Attachments=None,
+    )
+    assert reader.get_email("local-message", result["messages"][0]["store_id"], body_limit=100)["plain_text_body"] == "Project message body"
+    namespace.GetItemFromID.assert_called_once_with("local-message", "local-store")
+
+
+def test_duplicate_folder_names_require_a_full_path(outlook):
+    reader, namespace, inbox = outlook
+    inbox.Folders = [Mock(Name="Projects", EntryID="inbox-projects", StoreID="store-id", Folders=[])]
+    local_project = Mock(Name="Projects", EntryID="local-projects", StoreID="local-store", Folders=[])
+    local_root = Mock(Name="local", EntryID="local-root", StoreID="local-store", Folders=[local_project])
+    namespace.Stores.append(SimpleNamespace(GetRootFolder=lambda: local_root))
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        reader.list_folders("Projects")
+    assert reader.list_folders("local\\Projects")[0]["entry_id"] == "local-projects"
+    assert reader.list_folders("inbox-projects")[0]["path"] == "Inbox\\Projects"
 
 
 def test_search_emails_applies_filters_and_pagination(outlook):

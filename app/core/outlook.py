@@ -15,6 +15,7 @@ class EmailSummary(TypedDict):
 
 class FolderSummary(TypedDict):
     name: str
+    path: str
     entry_id: str
     store_id: str
     parent_entry_id: str | None
@@ -76,10 +77,10 @@ def _recipient_names(message) -> list[str]:
 
 
 class OutlookEmailReader:
-    """Access the default Outlook Inbox on the thread that created this object.
+    """Access Outlook folders on the thread that created this object.
 
-    Entry IDs identify Outlook items in the Inbox's store; they can change when
-    messages are moved to another store. COM errors are passed to the caller.
+    Entry IDs can change when messages are moved to another store.
+    COM errors are passed to the caller.
     """
 
     def __init__(self) -> None:
@@ -91,6 +92,17 @@ class OutlookEmailReader:
         yield folder
         for subfolder in folder.Folders:
             yield from self._folders(subfolder)
+
+    def _folder_paths(self, folder, parent_path: str = ""):
+        name = str(folder.Name)
+        path = f"{parent_path}\\{name}" if parent_path else name
+        yield folder, path
+        for subfolder in folder.Folders:
+            yield from self._folder_paths(subfolder, path)
+
+    def _all_folder_paths(self):
+        for store in self._namespace.Stores:
+            yield from self._folder_paths(store.GetRootFolder())
 
     def list_emails(self) -> list[EmailSummary]:
         """Return Inbox and subfolder mail summaries, newest received first."""
@@ -122,18 +134,20 @@ class OutlookEmailReader:
         return summaries
 
     def list_folders(self, parent_folder: str | None = None) -> list[FolderSummary]:
-        """List the default Inbox hierarchy, optionally from a named/identified folder."""
+        """List folders in all stores, optionally from a named, identified, or path-selected folder."""
         if parent_folder:
-            parent = self._resolve_folder(parent_folder)
+            parent, path = self._resolve_folder(parent_folder)
+            folders = self._folder_paths(parent, path.rpartition("\\")[0])
         else:
-            parent = self._inbox
+            folders = self._all_folder_paths()
 
         folder_summaries: list[FolderSummary] = []
-        for folder in self._folders(parent):
+        for folder, path in folders:
             folder_summaries.append({
                 "name": str(getattr(folder, "Name", "")),
+                "path": path,
                 "entry_id": str(getattr(folder, "EntryID", "") or ""),
-                "store_id": str(getattr(folder, "StoreID", "") or getattr(parent, "StoreID", "") or ""),
+                "store_id": str(getattr(folder, "StoreID", "") or ""),
                 "parent_entry_id": None,
             })
         return folder_summaries
@@ -141,13 +155,22 @@ class OutlookEmailReader:
     def _resolve_folder(self, folder_id: str):
         folder_id = folder_id.strip()
         if not folder_id:
-            return self._inbox
-        for folder in self._folders(self._inbox):
-            if folder_id in (
-                str(getattr(folder, "EntryID", "") or ""),
-                str(getattr(folder, "Name", "") or ""),
-            ):
-                return folder
+            raise ValueError("Outlook folder must not be empty")
+        id_matches = []
+        path_matches = []
+        name_matches = []
+        for folder, path in self._all_folder_paths():
+            if folder_id == str(getattr(folder, "EntryID", "") or ""):
+                id_matches.append((folder, path))
+            if folder_id == path:
+                path_matches.append((folder, path))
+            if folder_id == str(getattr(folder, "Name", "") or ""):
+                name_matches.append((folder, path))
+        matches = id_matches or path_matches or name_matches
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise ValueError(f"Outlook folder is ambiguous; use its full path or EntryID: {folder_id}")
         raise ValueError(f"Outlook folder was not found: {folder_id}")
 
     def search_emails(
@@ -177,7 +200,7 @@ class OutlookEmailReader:
             raise ValueError("Invalid continuation cursor") from exc
 
         # If folder is specified, search only that folder; otherwise search all folders
-        search_folders = [self._resolve_folder(folder)] if folder else list(self._folders(self._inbox))
+        search_folders = [self._resolve_folder(folder)[0]] if folder else list(self._folders(self._inbox))
 
         messages: list[EmailMetadata] = []
         scanned = 0

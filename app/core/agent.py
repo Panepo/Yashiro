@@ -30,13 +30,13 @@ OUTLOOK_TOOLS = [
         "type": "function",
         "function": {
             "name": "list_folders",
-            "description": "List classic Outlook folders from the default Inbox hierarchy.",
+            "description": "List folders in all attached classic Outlook stores.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "parent_folder": {
                         "type": "string",
-                        "description": "Optional folder name or EntryID.",
+                        "description": "Optional folder name, full path, or EntryID.",
                     }
                 },
                 "additionalProperties": False,
@@ -51,7 +51,10 @@ OUTLOOK_TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "folder": {"type": "string"},
+                    "folder": {
+                        "type": "string",
+                        "description": "Folder name or full path returned by list_folders. Omit to search the default Inbox and its subfolders.",
+                    },
                     "date_start": {"type": "string", "description": "ISO 8601 start date/time."},
                     "date_end": {"type": "string", "description": "ISO 8601 end date/time."},
                     "sender": {"type": "string"},

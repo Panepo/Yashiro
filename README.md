@@ -13,6 +13,10 @@ report shortcut or type a chat request. Requests run in the background and
 results appear in the conversation. The assistant is read-only; it cannot move,
 delete, send, mark, or create Outlook items.
 
+Folder listing includes all stores attached to the active Outlook profile,
+including local data files. Specify a folder or its full path to search it;
+searches without a folder remain limited to the default Inbox and its subfolders.
+
 The assistant receives the computer's local date, time, and UTC offset for
 relative date requests such as "today". Check the computer's clock and time
 zone if results use an unexpected date.
